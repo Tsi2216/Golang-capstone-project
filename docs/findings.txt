@@ -1,0 +1,11 @@
+Day 70 Integration & Audit Triage Findings — Addis Eats API
+=============================================================
+
+1. [DEFECT -> FIXED] Route groups must separate public, authed, and role-restricted handlers cleanly in cmd/api/routes.go.
+2. [DEFECT -> FIXED] Body size cap (1 MiB via http.MaxBytesReader) must live in decodeJSON so no write route misses it.
+3. [DEFECT -> FIXED] PATCH structs must expose only mutable fields; DisallowUnknownFields rejects mass-assignment fields like total_santim with 400.
+4. [DEFECT -> FIXED] Store methods must return value copies rather than pointers so mutex protection cannot be bypassed (verified with -race).
+5. [DELIBERATE] Payment gateway (TeleBirr) modelled in integer santim and fee breakdown, never called.
+6. [DELIBERATE] Single-process in-memory stores, rate limiter, worker pool, and WebSocket hub (Module 5 swaps stores to PostgreSQL).
+7. [DELIBERATE] AI complaint triage only; conversational support assistant omitted per Day 67 decision record.
+8. [DEFERRED -> Module 5] Persistent outbox table and PostgreSQL implementations of DishReader, OrderStore, and UserStore.

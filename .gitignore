@@ -1,0 +1,16 @@
+# Binaries and build outputs
+/bin/
+/addis-eats-api
+/addis-eats-api.exe
+*.exe
+*.test
+*.out
+
+# Local runtime artifacts
+/uploads/
+logs.txt
+.env
+
+# IDE
+.vscode/
+.idea/
