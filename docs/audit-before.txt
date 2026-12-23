@@ -1,0 +1,13 @@
+=== Addis Eats Nine-Check Security Audit ===
+PASS [0a]: Server refuses to start without JWT_SECRET
+PASS [0b]: Server refuses to start without ALLOWED_ORIGINS
+PASS [1]: Cross-user object access returns 404 across all three roles
+PASS [2]: Mass assignment rejected with 400
+PASS [3]: Oversized request body returns 400 cleanly
+PASS [4]: Collection paging limit=999999999 clamped to 100
+PASS [5]: Error responses contain no stack traces or file paths
+PASS [6]: CORS whitelist blocks unlisted origins and permits configured origins
+PASS [7]: Security headers (nosniff, DENY, Vary) present
+PASS [8]: Login brute-force triggers 429 with Retry-After
+PASS [9]: Repository logs free of phones, JWTs, passwords, secrets, and Bearer tokens
+=== ALL 9 AUDIT CHECKS PASSED ===
