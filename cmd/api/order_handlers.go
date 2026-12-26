@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/tsion/addis-eats-api/internal/events"
 	"github.com/tsion/addis-eats-api/internal/jobs"
 	"github.com/tsion/addis-eats-api/internal/notify"
 	"github.com/tsion/addis-eats-api/internal/order"
@@ -216,13 +217,13 @@ func (app *application) listOrders(w http.ResponseWriter, r *http.Request) {
 }
 
 // showOrder godoc
-// @Summary      Get an order
-// @Description  Returns a single order if it belongs to the authenticated caller. Returns 404 for both missing and unowned orders.
+// @Summary      Get composed order detail
+// @Description  Assembles an order from PostgreSQL (source of truth), MongoDB (event timeline), and Neo4j (dish suggestions). Degrades gracefully if MongoDB or Neo4j is unavailable. Returns 404 for both missing and unowned orders.
 // @Tags         orders
 // @Produce      json
 // @Security     bearerAuth
 // @Param        id   path      string  true  "Order ID"
-// @Success      200  {object}  OrderResponse
+// @Success      200  {object}  OrderDetailResponse
 // @Failure      401  {object}  ErrorResponse  "authentication required"
 // @Failure      404  {object}  ErrorResponse  "order not found"
 // @Failure      429  {object}  ErrorResponse  "rate limited"
@@ -241,7 +242,38 @@ func (app *application) showOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	app.writeJSON(w, http.StatusOK, envelope{"data": o}, nil)
+	var degraded []string
+
+	timeline, err := app.events.ByOrderID(r.Context(), o.ID)
+	if err != nil {
+		app.logger.Warn("mongo timeline unavailable; degrading to empty timeline",
+			"order_id", o.ID,
+			"request_id", requestIDFrom(r),
+			"err", err.Error(),
+		)
+		timeline = []events.OrderEvent{}
+		degraded = append(degraded, "mongodb")
+	}
+
+	suggestions, err := app.graph.SuggestDishes(r.Context(), o.UserID, o.ID, 3)
+	if err != nil {
+		app.logger.Warn("neo4j suggestions unavailable; degrading to null suggestions",
+			"order_id", o.ID,
+			"request_id", requestIDFrom(r),
+			"err", err.Error(),
+		)
+		suggestions = nil
+		degraded = append(degraded, "neo4j")
+	}
+
+	detail := OrderDetail{
+		Order:       o,
+		Timeline:    timeline,
+		Suggestions: suggestions,
+		Degraded:    degraded,
+	}
+
+	app.writeJSON(w, http.StatusOK, envelope{"data": detail}, nil)
 }
 
 // updateOrder godoc
