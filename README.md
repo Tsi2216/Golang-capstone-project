@@ -2,28 +2,42 @@
 
 ## 1. What This Is
 
-Addis Eats is a food-delivery REST API for Addis Ababa built in Go, serving three user roles: customers (`Almaz`), couriers (`Dawit`), and restaurants (`Kategna`, `Yod Abyssinia`). It models dish catalogues, server-computed orders in integer Ethiopian santim, a deny-by-default order lifecycle state machine, JWT authentication with refresh rotation, and resilient background services behind swappable Go interfaces.
+Addis Eats is a Go food-delivery REST API for Addis Ababa serving customers, couriers, and restaurants across three persistence engines: **PostgreSQL** (source of truth + transactional outbox), **MongoDB** (event-sourced order timeline), and **Neo4j** (co-order dish recommendations). Every write commits atomically in PostgreSQL alongside an `outbox_events` row, drained idempotently by a background worker so read composition degrades gracefully whenever MongoDB or Neo4j is unavailable.
 
 **Endpoint inventory (16 `/v1` routes + Swagger UI):**
-- **Public:** `GET /v1/healthcheck`, `GET /v1/metrics`, `POST /v1/auth/login`, `POST /v1/auth/refresh`, `GET /v1/dishes`, `GET /v1/dishes/{id}`, `GET /v1/dishes/{id}/image`, `GET /swagger/`
-- **Authenticated (any role):** `GET /v1/orders`, `GET /v1/orders/{id}`, `PATCH /v1/orders/{id}`, `GET /v1/orders/{id}/stream`
+- **Public:** `GET /v1/healthcheck` (reports `postgres`/`mongodb`/`neo4j` status), `GET /v1/metrics`, `POST /v1/auth/login`, `POST /v1/auth/refresh`, `GET /v1/dishes`, `GET /v1/dishes/{id}`, `GET /v1/dishes/{id}/image`, `GET /swagger/`
+- **Authenticated (any role):** `GET /v1/orders`, `GET /v1/orders/{id}` (composed detail across PG + Mongo + Neo4j), `PATCH /v1/orders/{id}`, `GET /v1/orders/{id}/stream`
 - **Role-restricted:** `POST /v1/orders` (`customer`), `POST /v1/complaints` (`customer`), `POST /v1/dishes` (`restaurant`), `PATCH /v1/dishes/{id}` (`restaurant`), `POST /v1/dishes/{id}/image` (`restaurant`)
 
 ---
 
-## 2. Running It
+## 2. Running It (Fresh Clone)
 
-Tested from a fresh clone (`git clone --branch v1.0-capstone <repo-url> addis-eats-api && cd addis-eats-api`):
+Tested from a clean checkout of `v1.0-capstone`:
 
 ```bash
-export JWT_SECRET="dev-secret-change-me"
-export ALLOWED_ORIGINS="http://localhost:3000"
-make run
+git clone <repo-url> addis-eats-api && cd addis-eats-api
+git checkout v1.0-capstone
+cp .env.example .env
+set -a && source .env && set +a
+
+# 1. Start PostgreSQL (port 5433), MongoDB (27017), and Neo4j (7474/7687)
+docker compose up -d
+
+# 2. Apply idempotent SQL migrations, MongoDB validator/ESR indexes, and Neo4j constraints
+go run ./cmd/migrate
+
+# 3. Seed idempotent users, 12 dishes, and 4 orders across all 3 stores
+go run ./cmd/seed
+
+# 4. Run the outbox worker (in another terminal) and the API server
+go run ./cmd/worker &
+go run ./cmd/api
 ```
 
-The server starts on `:8080`, seeds development users, 12 dishes, and 4 sample orders, and exposes Swagger UI at `http://localhost:8080/swagger/index.html`.
+Swagger UI is served at `http://localhost:8080/swagger/index.html`.
 
-Seeded development credentials (password for all: `password123`):
+Seeded credentials (password for all: `password123`):
 - Customer: `0911223344` (Almaz), `0955667788` (Bekele)
 - Courier: `0922334455` (Dawit), `0966778899` (Solomon)
 - Restaurant: `0933445566` (Kategna), `0944556677` (Yod Abyssinia)
@@ -32,47 +46,46 @@ Seeded development credentials (password for all: `password123`):
 
 ## 3. Configuration
 
-Required variables fail loudly at startup (naming the missing variable) rather than silently defaulting to insecure behaviour.
+See [.env.example](.env.example). Required security variables fail loudly at startup.
 
 | Variable | Required | Default | Meaning |
 | :--- | :--- | :--- | :--- |
-| `JWT_SECRET` | Yes | — | HMAC-SHA256 signing secret for access tokens (server refuses to start if unset) |
-| `ALLOWED_ORIGINS` | Yes | — | Comma-separated CORS origin whitelist (server refuses to start if unset) |
-| `PORT` | No | `8080` | TCP port for the HTTP server |
-| `ENV` | No | `development` | Runtime environment (`development` / `test` enables seed data) |
-| `UPLOAD_DIR` | No | `./uploads` | Local directory for uploaded dish images (created automatically) |
-| `SMTP_HOST` | No | `""` | Optional `host:port` for SMTP notifications; defaults to `LogNotifier` |
-| `AI_ENABLED` | No | `false` | Enables external HTTP complaint triage client when `true` |
-| `AI_API_KEY` | If `AI_ENABLED=true` | — | API key for AI triage provider (server refuses to start if enabled without key) |
-| `AI_ENDPOINT` | No | OpenAI endpoint | Custom OpenAI-compatible completions URL |
+| `JWT_SECRET` | Yes | — | HMAC-SHA256 signing secret (server refuses to start if unset) |
+| `ALLOWED_ORIGINS` | Yes | — | Comma-separated CORS origin whitelist (refuses to start if unset) |
+| `POSTGRES_DSN` | For PG | `""` (in-memory) | PostgreSQL DSN (e.g. `postgres://addiseats:addiseats_dev@localhost:5433/addis_eats?sslmode=disable`) |
+| `MONGO_URI` | For Mongo | `""` (in-memory) | MongoDB URI (`mongodb://addiseats:addiseats_dev@localhost:27017/?authSource=admin`) |
+| `MONGO_DB` | No | `addis_eats` | MongoDB database name for `order_events` |
+| `NEO4J_URI` | For Neo4j | `""` (in-memory) | Neo4j Bolt URI (`bolt://localhost:7687`) |
+| `NEO4J_USER` / `NEO4J_PASSWORD` | No | `neo4j` / `addiseats_dev` | Neo4j credentials |
+| `OUTBOX_POLL_INTERVAL` | No | `2s` | Polling cadence for `cmd/worker` |
+| `PORT` / `ENV` / `UPLOAD_DIR` | No | `8080` / `development` / `./uploads` | HTTP port, runtime mode, local upload directory |
+| `SMTP_HOST` / `AI_ENABLED` / `AI_API_KEY` | Conditional | `""` / `false` | Optional SMTP and AI triage (`AI_API_KEY` required if `AI_ENABLED=true`) |
 
 ---
 
-## 4. The API
+## 4. The API & Data Ownership
 
-- **Interactive Swagger UI:** `http://localhost:8080/swagger/index.html` (generated from code annotations into [docs/swagger.json](docs/swagger.json) and [docs/swagger.yaml](docs/swagger.yaml)).
-- **Postman Collection:** [postman/addis-eats.postman_collection.json](postman/addis-eats.postman_collection.json) (chains three role tokens automatically and covers the full status/authorisation matrix).
-- **Design Specification:** [docs/design.md](docs/design.md).
+- **Data Ownership & Consistency Model:** [docs/data-ownership.md](docs/data-ownership.md)
+- **Architecture & Polyglot Audit:** [AUDIT.md](AUDIT.md)
+- **Interactive Swagger UI:** `http://localhost:8080/swagger/index.html` ([docs/swagger.json](docs/swagger.json))
+- **Postman Collection:** [postman/addis-eats.postman_collection.json](postman/addis-eats.postman_collection.json)
+- **Module 4 Design Spec:** [docs/design.md](docs/design.md)
 
 ---
 
 ## 5. Architecture
 
-Layered architecture with dependencies pointing inward and downward (`cmd/` depends on `internal/`, while `internal/` domain packages import nothing from `cmd/`):
+Layered design with repository interfaces written before persistence implementations (`cmd/` depends on `internal/`; domain packages never import drivers or `cmd/`):
 
-- `cmd/api` — HTTP transport layer: grouped routes (`routes.go`), middleware chain, 6-step write handlers, Swagger annotations, and ownership policy (`policy.go`).
-- `internal/validator` — Field error collector and Ethiopian mobile phone normaliser (`09...` / `07...` / `+251...`).
-- `internal/user` — User accounts, role constants, bcrypt seed data, and timing-safe dummy hash.
-- `internal/auth` — HS256 JWT issuance/verification (`WithValidMethods`) and SHA-256 refresh token rotation with reuse detection.
-- `internal/menu` — Dish domain model, `DishReader`/`Store` interface, pointer-boolean filters, and mutex-guarded memory store.
-- `internal/order` — Order aggregate, immutable santim fee calculation (truncated 5% service fee), deny-by-default transition table, and deep-copying store.
-- `internal/complaint` — Customer complaint records and background triage store.
-- `internal/storage` — `Store` interface and traversal-guarded `LocalStore` (swappable for S3).
-- `internal/upload` — Magic-byte MIME sniffer (`http.DetectContentType`), 2 MiB cap, and random storage key generator.
-- `internal/notify` — `Notifier` interface with offline `LogNotifier` and `SMTPNotifier`.
-- `internal/jobs` — Bounded worker pool with deduplication keys, retries with jitter, panic recovery, and reverse drain on `SIGTERM`.
-- `internal/stream` — Single-process WebSocket `Hub` publishing best-effort live order status transitions.
-- `internal/ai` — `Client` interface with offline `StubClient` and fault-tolerant `HTTPClient`.
+- `cmd/api` — HTTP transport, middleware, 6-step handlers, ownership policy (`policy.go`), and composed order read (`GET /v1/orders/{id}`).
+- `cmd/migrate` — Applies `migrations/001_init.sql`, MongoDB `$jsonSchema` + ESR index, and Neo4j uniqueness constraints.
+- `cmd/seed` — Idempotent seed across PostgreSQL, MongoDB, and Neo4j.
+- `cmd/worker` — Outbox polling daemon (plus `-once` mode) draining PostgreSQL `outbox_events` into MongoDB & Neo4j idempotently.
+- `internal/user`, `internal/auth`, `internal/menu`, `internal/order`, `internal/complaint` — Domain models, transition table, and both `MemoryStore` + `PostgresStore` implementations.
+- `internal/outbox` — PostgreSQL `outbox_events` store + `Processor` draining to MongoDB & Neo4j.
+- `internal/events` — MongoDB `order_events` store (`$jsonSchema` + `{order_id: 1, occurred_at: 1}` ESR index) + `MemoryStore`.
+- `internal/graph` — Neo4j Cypher projection & co-order dish suggestions + `MemoryStore`.
+- `internal/storage`, `internal/upload`, `internal/notify`, `internal/jobs`, `internal/stream`, `internal/ai` — Edge services behind swappable interfaces.
 
 ---
 
@@ -80,48 +93,43 @@ Layered architecture with dependencies pointing inward and downward (`cmd/` depe
 
 | Day | Decision | Reason & Trade-off |
 | :--- | :--- | :--- |
-| 52 | Integer santim, never float; integer division truncation. | Binary floating point cannot represent `0.1`; rounding only at display avoids off-by-one totals. |
-| 55 | Envelope with `data` and `meta`; IDs from `crypto/rand`. | Consistent room for pagination metadata; non-enumerable IDs resist scraping. |
-| 57 | Versioned `/v1` path, stateless handlers, clamped paging (`1..100`). | Breaking changes have a migration path; unbounded page limits cannot exhaust memory. |
-| 58 | Collect all field errors; one `errorResponse` helper. | Clients fix an entire form in one round-trip; uniform error shape everywhere. |
-| 61 | Bearer JWT (HS256), bcrypt, rotating refresh tokens. | Stateless API auth across non-browser clients; revocation requires refresh rotation + short access TTL. |
-| 62 | `404` for unowned objects, `403` for wrong route role. | Confirming an order/dish ID exists is an IDOR disclosure (OWASP API1); slightly harder to debug. |
-| 63 | Token bucket per client; `DisallowUnknownFields` + `1 MiB` cap. | Prevents retry storms and mass assignment loudly with `400`/`429`; per-process state only. |
-| 64 | Generated filenames + magic-byte sniffing; `storage.Store` interface. | Blocks path traversal and spoofed extensions; swapping to S3 is one constructor change. |
-| 65 | At-least-once background notifications deduplicated by key. | Exactly-once does not exist across a network; downstream notifications never block `201` writes. |
-| 66 | Best-effort WebSocket stream, reconcilable by `GET`. | Socket delivery is an optimisation, never the source of truth. |
-| 67 | Automated complaint triage only; no support assistant. | A misrouted category is recoverable; a confident hallucinated promise is not. |
-| 68 | Bounded worker pool; drain in reverse order on `SIGTERM`. | Bounded queue sheds load visibly; draining HTTP -> Hub -> Pool loses no committed jobs on deploy. |
-| 71 | Payment modelled in santim and fees, never called. | Keeps the financial domain honest while isolating payment gateway risk out of scope. |
+| 52 | Integer santim, never float; truncated 5% service fee. | Canonical exact money across 3 stores and zero float rounding drift. |
+| 55–58 | Envelope `{data, meta}`, `/v1` prefix, clamped paging, one error door. | Non-enumerable IDs, bounded memory, and consistent validation responses. |
+| 61–63 | Bearer HS256 JWT, rotating refresh tokens, `404` on unowned objects, strict CORS & `DisallowUnknownFields`. | Prevents IDOR disclosure (OWASP API1), replay attacks, and mass assignment. |
+| 64–68 | Storage/notifier/AI interfaces, best-effort WS stream, bounded pool, reverse drain. | Keeps tests offline and prevents slow third parties from failing orders. |
+| 78–80 | PostgreSQL behind existing interfaces; named `CHECK` & `FK` constraints; composite indexes. | Database enforces invariants and atomic multi-line rollback without controller changes. |
+| 81–82 | MongoDB `order_events` with `$jsonSchema` and ESR index `{order_id: 1, occurred_at: 1}`. | Five event types share 4 fields and vary in 6+ without 40 nullable SQL columns. |
+| 83 | Neo4j as a non-authoritative graph projection (`MERGE`). | A corrupted graph rebuilds cleanly from PostgreSQL; cannot lose orders. |
+| 84 | Transactional outbox in PostgreSQL + polling worker + graceful read degradation. | Prevents silent dual-write divergence; `GET /v1/orders/{id}` degrades to `[]` / `null` when Mongo/Neo4j stop. |
 
 ---
 
 ## 7. Security
 
-- **Nine-check audit (`scripts/audit.sh`):** Verified login brute-force throttling (`429` + `Retry-After`), cross-user `404` across all three roles, mass-assignment rejection (`400` via `DisallowUnknownFields` and minimal PATCH structs), `1 MiB` body cap (`400`), collection `limit` clamping (`100`), sanitized `500` errors with zero traces, strict `ALLOWED_ORIGINS` CORS whitelist, `nosniff`/`DENY`/`Vary` headers, and fail-loud startup config validation.
-- **Log redaction:** Logs are checked for Ethiopian phone numbers, JWTs (`eyJ`), passwords/secrets, and `Bearer` headers; the automated check lives in `scripts/audit.sh`.
-- **Accepted / deferred items:** See [docs/findings.txt](docs/findings.txt) for deliberate omissions and Module 5 deferrals.
+- Nine-check audit (`scripts/audit.sh`): login brute-force `429`, cross-user `404` across all 3 roles, mass-assignment `400`, `1 MiB` body cap `400`, `limit` clamped to `100`, sanitized `500` errors, strict `ALLOWED_ORIGINS` CORS, `nosniff`/`DENY`/`Vary` headers, fail-loud startup config, and 4 log-redaction greps.
 
 ---
 
 ## 8. Known Limitations
 
-- **In-memory persistence:** All stores use mutex-guarded maps (`MemoryStore`), so state resets on restart; Module 5 swaps these for PostgreSQL behind the existing interfaces.
-- **Per-process runtime state:** Rate limiters, worker job pool, and the WebSocket hub are single-instance; horizontal scaling requires shared Redis rate-limiting and pub/sub.
-- **Simulated payments & courier dispatch:** TeleBirr charges are not executed, and courier assignment uses seeded orders rather than live GPS dispatch.
+See [AUDIT.md](AUDIT.md) for full details:
+- Outbox uses 2-second polling rather than logical-replication CDC.
+- Composed `GET /v1/orders/{id}` queries MongoDB and Neo4j sequentially rather than concurrently.
+- Rate limiters and WebSocket hub are single-process (Module 7/scaling replaces with Redis).
 
 ---
 
 ## 9. Testing
 
-Run all four verification suites with a single command:
+Run the unit & integration suites against the 3 running Docker containers:
+
+```bash
+make test
+make test-integration
+```
+
+Or run every suite (unit, `-race`, Swagger drift/honesty, 9-check security audit, `SIGTERM` shutdown probe, and real PostgreSQL/MongoDB/Neo4j rollback, consistency-window, and drain tests):
 
 ```bash
 make verify
 ```
-
-`make verify` executes:
-1. **Unit & end-to-end tests (`go test ./...`):** Covers the 147-combination order transition grid, santim arithmetic and truncation, 3x3 policy checks, upload sniffing, storage traversal guard, worker pool panic recovery/drain, and `httptest` end-to-end flows including WebSocket streaming and dependency-failure degradation.
-2. **Race detector (`go test -race ./...`):** Verifies mutex isolation and deep-copied store returns under concurrent access.
-3. **Spec honesty & drift check:** Re-runs `swag init`, checks `git diff --exit-code docs`, and verifies every route in `cmd/api/routes.go` matches `@Router` annotations and `docs/swagger.json`.
-4. **Security audit & shutdown probe:** Runs `scripts/audit.sh` (9 security checks + 4 log redaction greps) and `scripts/shutdown_probe.sh` (clean `SIGTERM` drain and exit `0` within 20s).

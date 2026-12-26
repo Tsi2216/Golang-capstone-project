@@ -635,14 +635,14 @@ const docTemplate = `{
         },
         "/healthcheck": {
             "get": {
-                "description": "Returns service availability and runtime environment.",
+                "description": "Returns service availability, runtime environment, and PostgreSQL/MongoDB/Neo4j store health.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "system"
                 ],
-                "summary": "Check API readiness",
+                "summary": "Check API and store readiness",
                 "responses": {
                     "200": {
                         "description": "OK",
@@ -834,14 +834,14 @@ const docTemplate = `{
                         "bearerAuth": []
                     }
                 ],
-                "description": "Returns a single order if it belongs to the authenticated caller. Returns 404 for both missing and unowned orders.",
+                "description": "Assembles an order from PostgreSQL (source of truth), MongoDB (event timeline), and Neo4j (dish suggestions). Degrades gracefully if MongoDB or Neo4j is unavailable. Returns 404 for both missing and unowned orders.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "orders"
                 ],
-                "summary": "Get an order",
+                "summary": "Get composed order detail",
                 "parameters": [
                     {
                         "type": "string",
@@ -855,7 +855,7 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/main.OrderResponse"
+                            "$ref": "#/definitions/main.OrderDetailResponse"
                         }
                     },
                     "401": {
@@ -1059,6 +1059,64 @@ const docTemplate = `{
                 }
             }
         },
+        "events.OrderEvent": {
+            "type": "object",
+            "properties": {
+                "actor_role": {
+                    "type": "string"
+                },
+                "area": {
+                    "type": "string"
+                },
+                "courier_id": {
+                    "type": "string"
+                },
+                "event_id": {
+                    "type": "string"
+                },
+                "event_type": {
+                    "type": "string"
+                },
+                "item_count": {
+                    "type": "integer"
+                },
+                "next_status": {
+                    "type": "string"
+                },
+                "occurred_at": {
+                    "type": "string"
+                },
+                "order_id": {
+                    "type": "string"
+                },
+                "previous_status": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "total_santim": {
+                    "type": "integer"
+                }
+            }
+        },
+        "graph.DishSuggestion": {
+            "type": "object",
+            "properties": {
+                "dish_id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "restaurant_id": {
+                    "type": "string"
+                },
+                "score": {
+                    "type": "integer"
+                }
+            }
+        },
         "main.ComplaintResponse": {
             "type": "object",
             "properties": {
@@ -1119,6 +1177,12 @@ const docTemplate = `{
                 "status": {
                     "type": "string",
                     "example": "available"
+                },
+                "stores": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
                 }
             }
         },
@@ -1135,6 +1199,79 @@ const docTemplate = `{
             "properties": {
                 "data": {
                     "$ref": "#/definitions/main.metricsSnapshot"
+                }
+            }
+        },
+        "main.OrderDetail": {
+            "type": "object",
+            "properties": {
+                "area": {
+                    "type": "string"
+                },
+                "courier_id": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "degraded": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "delivery_santim": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/order.OrderItem"
+                    }
+                },
+                "restaurant_id": {
+                    "type": "string"
+                },
+                "service_santim": {
+                    "type": "integer"
+                },
+                "status": {
+                    "$ref": "#/definitions/order.Status"
+                },
+                "subtotal_santim": {
+                    "type": "integer"
+                },
+                "suggestions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/graph.DishSuggestion"
+                    }
+                },
+                "timeline": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/events.OrderEvent"
+                    }
+                },
+                "total_santim": {
+                    "type": "integer"
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "user_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "main.OrderDetailResponse": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "$ref": "#/definitions/main.OrderDetail"
                 }
             }
         },
@@ -1446,7 +1583,7 @@ var SwaggerInfo = &swag.Spec{
 	BasePath:         "/v1",
 	Schemes:          []string{},
 	Title:            "Addis Eats API",
-	Description:      "Food-delivery REST API for Addis Ababa serving customers, couriers, and restaurants.",
+	Description:      "Food-delivery REST API for Addis Ababa backed by PostgreSQL (source of truth + outbox), MongoDB (timeline), and Neo4j (recommendations).",
 	InfoInstanceName: "swagger",
 	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",

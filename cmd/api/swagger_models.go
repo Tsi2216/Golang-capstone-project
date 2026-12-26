@@ -3,6 +3,8 @@ package main
 import (
 	"github.com/tsion/addis-eats-api/internal/auth"
 	"github.com/tsion/addis-eats-api/internal/complaint"
+	"github.com/tsion/addis-eats-api/internal/events"
+	"github.com/tsion/addis-eats-api/internal/graph"
 	"github.com/tsion/addis-eats-api/internal/menu"
 	"github.com/tsion/addis-eats-api/internal/order"
 )
@@ -11,8 +13,9 @@ import (
 // envelope schemas for Swagger UI.
 
 type HealthData struct {
-	Status string `json:"status" example:"available"`
-	Env    string `json:"env" example:"development"`
+	Status string            `json:"status" example:"available"`
+	Env    string            `json:"env" example:"development"`
+	Stores map[string]string `json:"stores"`
 }
 
 type HealthResponse struct {
@@ -38,6 +41,17 @@ type DishListResponse struct {
 
 type OrderResponse struct {
 	Data order.Order `json:"data"`
+}
+
+type OrderDetail struct {
+	order.Order
+	Timeline    []events.OrderEvent    `json:"timeline"`
+	Suggestions []graph.DishSuggestion `json:"suggestions"`
+	Degraded    []string               `json:"degraded,omitempty"`
+}
+
+type OrderDetailResponse struct {
+	Data OrderDetail `json:"data"`
 }
 
 type OrderListResponse struct {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +12,8 @@ import (
 	"github.com/tsion/addis-eats-api/internal/ai"
 	"github.com/tsion/addis-eats-api/internal/auth"
 	"github.com/tsion/addis-eats-api/internal/complaint"
+	"github.com/tsion/addis-eats-api/internal/events"
+	"github.com/tsion/addis-eats-api/internal/graph"
 	"github.com/tsion/addis-eats-api/internal/jobs"
 	"github.com/tsion/addis-eats-api/internal/menu"
 	"github.com/tsion/addis-eats-api/internal/notify"
@@ -30,18 +33,30 @@ type config struct {
 	aiAPIKey       string
 	aiEndpoint     string
 	smtpHost       string
+	postgresDSN    string
+	mongoURI       string
+	mongoDB        string
+	neo4jURI       string
+	neo4jUser      string
+	neo4jPassword  string
 }
 
 func loadConfig() (config, error) {
 	cfg := config{
-		port:       envOrDefault("PORT", "8080"),
-		env:        envOrDefault("ENV", "development"),
-		jwtSecret:  strings.TrimSpace(os.Getenv("JWT_SECRET")),
-		uploadDir:  envOrDefault("UPLOAD_DIR", "./uploads"),
-		aiEnabled:  strings.EqualFold(strings.TrimSpace(os.Getenv("AI_ENABLED")), "true"),
-		aiAPIKey:   strings.TrimSpace(os.Getenv("AI_API_KEY")),
-		aiEndpoint: strings.TrimSpace(os.Getenv("AI_ENDPOINT")),
-		smtpHost:   strings.TrimSpace(os.Getenv("SMTP_HOST")),
+		port:          envOrDefault("PORT", "8080"),
+		env:           envOrDefault("ENV", "development"),
+		jwtSecret:     strings.TrimSpace(os.Getenv("JWT_SECRET")),
+		uploadDir:     envOrDefault("UPLOAD_DIR", "./uploads"),
+		aiEnabled:     strings.EqualFold(strings.TrimSpace(os.Getenv("AI_ENABLED")), "true"),
+		aiAPIKey:      strings.TrimSpace(os.Getenv("AI_API_KEY")),
+		aiEndpoint:    strings.TrimSpace(os.Getenv("AI_ENDPOINT")),
+		smtpHost:      strings.TrimSpace(os.Getenv("SMTP_HOST")),
+		postgresDSN:   strings.TrimSpace(os.Getenv("POSTGRES_DSN")),
+		mongoURI:      strings.TrimSpace(os.Getenv("MONGO_URI")),
+		mongoDB:       envOrDefault("MONGO_DB", "addis_eats"),
+		neo4jURI:      strings.TrimSpace(os.Getenv("NEO4J_URI")),
+		neo4jUser:     envOrDefault("NEO4J_USER", "neo4j"),
+		neo4jPassword: envOrDefault("NEO4J_PASSWORD", "addiseats_dev"),
 	}
 
 	if cfg.jwtSecret == "" {
@@ -120,18 +135,22 @@ func (m *metricsRegistry) snapshot(jobsQueued, jobsFailed, openConns, aiTokens i
 }
 
 type application struct {
-	cfg           config
-	logger        *slog.Logger
-	users         user.Store
-	auth          *auth.Service
-	dishes        menu.Store
-	orders        order.Store
-	complaints    complaint.Store
-	storage       storage.Store
-	notifier      notify.Notifier
-	jobs          *jobs.Pool
-	hub           *stream.Hub
-	ai            ai.Client
+	cfg            config
+	logger         *slog.Logger
+	users          user.Store
+	auth           *auth.Service
+	dishes         menu.Store
+	orders         order.Store
+	complaints     complaint.Store
+	events         events.Store
+	graph          graph.Store
+	pgPing         func(context.Context) error
+	closers        []func()
+	storage        storage.Store
+	notifier       notify.Notifier
+	jobs           *jobs.Pool
+	hub            *stream.Hub
+	ai             ai.Client
 	metrics        *metricsRegistry
 	globalLimiter  *rateLimiter
 	loginLimiter   *rateLimiter
